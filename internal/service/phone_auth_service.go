@@ -212,14 +212,8 @@ func (s *PhoneAuthService) Refresh(ctx context.Context, input RefreshInput) (dom
 		}
 		return domain.PhoneSession{}, err
 	}
-	if record.RevokedAt != nil {
-		// A rotated or revoked token presented again is only logged: a client
-		// that lost a refresh response on a flaky network legitimately retries
-		// with the old token, so this must not sign the user out everywhere.
-		log.Printf("refresh token reuse rejected user_id=%q session_id=%q revoked_at=%s", record.UserID, record.ID, record.RevokedAt.UTC().Format(time.RFC3339))
-		return domain.PhoneSession{}, ErrUnauthorized
-	}
-	if time.Now().UTC().After(record.ExpiresAt) {
+	now := time.Now().UTC()
+	if !refreshSessionRotatable(record, now) {
 		return domain.PhoneSession{}, ErrUnauthorized
 	}
 	user, err := s.repo.GetAuthPhoneUserByID(ctx, record.UserID)
@@ -235,9 +229,11 @@ func (s *PhoneAuthService) Refresh(ctx context.Context, input RefreshInput) (dom
 		return domain.PhoneSession{}, err
 	}
 	newRefreshSessionID := "RT-" + strings.ToUpper(randomHex(12))
-	if err := s.repo.RotateRefreshSession(ctx, record.ID, newRefreshSessionID, user.ID, security.HashToken(newRefreshToken), time.Now().UTC().Add(refreshTokenTTL)); err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return domain.PhoneSession{}, ErrUnauthorized
+	if err := rotateRefreshSession(ctx, s.repo, record, newRefreshSessionID, security.HashToken(newRefreshToken), now.Add(refreshTokenTTL), now); err != nil {
+		if errors.Is(err, ErrUnauthorized) {
+			// The replacement this token points at has already been used, so
+			// the client did receive it: a replay, not a lost response.
+			log.Printf("refresh token reuse rejected user_id=%q session_id=%q replaced=%t", record.UserID, record.ID, record.Replaced())
 		}
 		return domain.PhoneSession{}, err
 	}

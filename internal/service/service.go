@@ -131,7 +131,8 @@ func (s *Service) RefreshSession(ctx context.Context, input RefreshInput) (domai
 		}
 		return domain.Session{}, err
 	}
-	if record.RevokedAt != nil || time.Now().UTC().After(record.ExpiresAt) {
+	now := time.Now().UTC()
+	if !refreshSessionRotatable(record, now) {
 		return domain.Session{}, ErrUnauthorized
 	}
 	user, err := s.repo.GetUserByID(ctx, record.UserID)
@@ -147,10 +148,7 @@ func (s *Service) RefreshSession(ctx context.Context, input RefreshInput) (domai
 		return domain.Session{}, err
 	}
 	newRefreshSessionID := "RT-" + strings.ToUpper(randomHex(12))
-	if err := s.repo.RotateRefreshSession(ctx, record.ID, newRefreshSessionID, user.ID, security.HashToken(newRefreshToken), time.Now().UTC().Add(refreshTokenTTL)); err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return domain.Session{}, ErrUnauthorized
-		}
+	if err := rotateRefreshSession(ctx, s.repo, record, newRefreshSessionID, security.HashToken(newRefreshToken), now.Add(refreshTokenTTL), now); err != nil {
 		return domain.Session{}, err
 	}
 	return domain.Session{AccessToken: accessToken, RefreshToken: newRefreshToken, User: user}, nil

@@ -11,6 +11,10 @@ import (
 	"github.com/NursultanKoshoev11/MobileChatServer/internal/storage"
 )
 
+// maxGroupAvatarBytes stays at 512 KB, unlike maxAvatarBytes: the shipped app
+// compresses a group photo only to this size, so lowering it here would reject
+// uploads that current installs consider fine. A group avatar also appears once
+// per group rather than once per row. Lower it together with the app.
 const maxGroupAvatarBytes = 512 * 1024
 
 func (s *Service) UpdateGroupAvatar(ctx context.Context, actorID, groupID, avatarData string) (domain.Group, error) {

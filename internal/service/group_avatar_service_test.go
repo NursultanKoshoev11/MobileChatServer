@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -27,7 +28,7 @@ func TestUpdateGroupAvatarRejectsOversizedImage(t *testing.T) {
 	svc := New(nil, Config{})
 	payload := base64.StdEncoding.EncodeToString(make([]byte, maxGroupAvatarBytes+1))
 	_, err := svc.UpdateGroupAvatar(context.Background(), "U-1", "G-1", "data:image/jpeg;base64,"+payload)
-	if err == nil || !strings.Contains(err.Error(), "512 KB") {
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d KB", maxGroupAvatarBytes/1024)) {
 		t.Fatalf("expected image size validation error, got %v", err)
 	}
 }

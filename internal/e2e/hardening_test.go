@@ -265,8 +265,8 @@ func TestE2ELogoutAllAndRefreshReuse(t *testing.T) {
 		}
 	}
 
-	// A rotated-out token presented again is rejected, but does not sign the
-	// user out elsewhere (a client may retry after a lost refresh response).
+	// A token whose replacement the client has used is spent: presenting it
+	// again is rejected, and rejecting it does not sign the user out elsewhere.
 	deviceA := a.signIn(u.Phone, "Ignored")
 	deviceB := a.signIn(u.Phone, "Ignored")
 	res := a.call(http.MethodPost, "/api/auth/refresh", "", map[string]string{"refresh_token": deviceA.RefreshToken})
@@ -275,12 +275,66 @@ func TestE2ELogoutAllAndRefreshReuse(t *testing.T) {
 	}
 	var rotated sessionPayload
 	res.json(t, &rotated)
+	// Using the replacement is what spends the token it replaced.
+	res = a.call(http.MethodPost, "/api/auth/refresh", "", map[string]string{"refresh_token": rotated.RefreshToken})
+	if res.Status != http.StatusOK {
+		t.Fatalf("using the replacement: %d %s", res.Status, res.str())
+	}
+	var current sessionPayload
+	res.json(t, &current)
 	if res := a.call(http.MethodPost, "/api/auth/refresh", "", map[string]string{"refresh_token": deviceA.RefreshToken}); res.Status != http.StatusUnauthorized {
 		t.Fatalf("reused refresh token: %d %s", res.Status, res.str())
 	}
-	for name, token := range map[string]string{"rotated successor": rotated.RefreshToken, "other device": deviceB.RefreshToken} {
+	for name, token := range map[string]string{"current token": current.RefreshToken, "other device": deviceB.RefreshToken} {
 		if res := a.call(http.MethodPost, "/api/auth/refresh", "", map[string]string{"refresh_token": token}); res.Status != http.StatusOK {
 			t.Fatalf("%s must keep working after a reused token was rejected: %d %s", name, res.Status, res.str())
+		}
+	}
+}
+
+// A client whose refresh response never arrived still holds the token it sent.
+// That token must recover the session rather than sign the user out: without
+// this, one dropped response on a mobile network cost a new SMS code.
+func TestE2ERefreshRecoversALostResponse(t *testing.T) {
+	a := newAPI(t)
+	u := a.newUser("Lost Response User")
+
+	// The rotation the client never saw the result of.
+	res := a.call(http.MethodPost, "/api/auth/refresh", "", map[string]string{"refresh_token": u.RefreshToken})
+	if res.Status != http.StatusOK {
+		t.Fatalf("refresh: %d %s", res.Status, res.str())
+	}
+	var lost sessionPayload
+	res.json(t, &lost)
+
+	// The client retries with the only token it has.
+	res = a.call(http.MethodPost, "/api/auth/refresh", "", map[string]string{"refresh_token": u.RefreshToken})
+	if res.Status != http.StatusOK {
+		t.Fatalf("retry after a lost response should recover the session: %d %s", res.Status, res.str())
+	}
+	var recovered sessionPayload
+	res.json(t, &recovered)
+	if recovered.RefreshToken == "" || recovered.RefreshToken == u.RefreshToken || recovered.RefreshToken == lost.RefreshToken {
+		t.Fatalf("recovery should issue a fresh token, got %s", res.str())
+	}
+	if recovered.User.ID != u.ID {
+		t.Fatalf("recovery returned another user: %s", res.str())
+	}
+
+	// The replacement that was lost is revoked, so only one token is live.
+	if res := a.call(http.MethodPost, "/api/auth/refresh", "", map[string]string{"refresh_token": lost.RefreshToken}); res.Status != http.StatusUnauthorized {
+		t.Fatalf("the lost replacement should be revoked: %d %s", res.Status, res.str())
+	}
+	u.AccessToken, u.RefreshToken = recovered.AccessToken, recovered.RefreshToken
+	u.mustDo(http.StatusOK, http.MethodGet, "/api/me", nil)
+
+	// Logging out ends the recovered session, and the spent token stays spent.
+	if res := a.call(http.MethodPost, "/api/auth/logout", "", map[string]string{"refresh_token": u.RefreshToken}); res.Status != http.StatusOK {
+		t.Fatalf("logout: %d %s", res.Status, res.str())
+	}
+	for name, token := range map[string]string{"recovered token": u.RefreshToken, "spent token": recovered.RefreshToken} {
+		if res := a.call(http.MethodPost, "/api/auth/refresh", "", map[string]string{"refresh_token": token}); res.Status != http.StatusUnauthorized {
+			t.Fatalf("%s should be dead after logout: %d %s", name, res.Status, res.str())
 		}
 	}
 }
