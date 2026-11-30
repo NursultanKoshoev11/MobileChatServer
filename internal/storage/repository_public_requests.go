@@ -85,6 +85,7 @@ func (r *Repository) ListPublicRequests(ctx context.Context, groupID, viewerID s
 	defer rows.Close()
 
 	requests := make([]domain.PublicRequest, 0)
+	avatars := newAvatarBudget()
 	for rows.Next() {
 		var request domain.PublicRequest
 		var myVote string
@@ -108,6 +109,7 @@ func (r *Repository) ListPublicRequests(ctx context.Context, groupID, viewerID s
 		); err != nil {
 			return nil, fmt.Errorf("scan public request: %w", err)
 		}
+		request.AuthorAvatarData = avatars.take(request.AuthorID, request.AuthorAvatarData)
 		if myVote != "" {
 			request.MyVote = &myVote
 		}
@@ -259,6 +261,7 @@ func (r *Repository) ListPublicRequestComments(ctx context.Context, requestID, v
 	defer rows.Close()
 
 	comments := make([]domain.PublicRequestComment, 0)
+	avatars := newAvatarBudget()
 	for rows.Next() {
 		var comment domain.PublicRequestComment
 		if err := rows.Scan(
@@ -273,6 +276,7 @@ func (r *Repository) ListPublicRequestComments(ctx context.Context, requestID, v
 		); err != nil {
 			return nil, fmt.Errorf("scan public request comment: %w", err)
 		}
+		comment.AuthorAvatarData = avatars.take(comment.AuthorID, comment.AuthorAvatarData)
 		comments = append(comments, comment)
 	}
 	return comments, rows.Err()

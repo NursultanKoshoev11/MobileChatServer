@@ -48,11 +48,21 @@ func TestE2EAuthSessionLifecycle(t *testing.T) {
 	if refreshed.AccessToken == "" || refreshed.RefreshToken == "" || refreshed.RefreshToken == u.RefreshToken || refreshed.User.ID != u.ID {
 		t.Fatalf("refresh returned unexpected session: %s", res.str())
 	}
-	// The rotated-out refresh token is dead.
-	if res := a.call(http.MethodPost, "/api/auth/refresh", "", map[string]string{"refresh_token": u.RefreshToken}); res.Status != http.StatusUnauthorized {
-		t.Fatalf("reusing rotated refresh token: %d %s", res.Status, res.str())
+	// The rotated-out token is not dead on the spot: for a few minutes, while
+	// its replacement is still unused, it recovers the session instead, so a
+	// client that lost the response above is not signed out. See
+	// TestE2ERefreshRecoversALostResponse for that path and its limits.
+	recovery := a.call(http.MethodPost, "/api/auth/refresh", "", map[string]string{"refresh_token": u.RefreshToken})
+	if recovery.Status != http.StatusOK {
+		t.Fatalf("recovering from a lost refresh response: %d %s", recovery.Status, recovery.str())
 	}
-	u.AccessToken, u.RefreshToken = refreshed.AccessToken, refreshed.RefreshToken
+	var recovered sessionPayload
+	recovery.json(t, &recovered)
+	// The replacement nobody used is gone with it.
+	if res := a.call(http.MethodPost, "/api/auth/refresh", "", map[string]string{"refresh_token": refreshed.RefreshToken}); res.Status != http.StatusUnauthorized {
+		t.Fatalf("the unused replacement should be revoked: %d %s", res.Status, res.str())
+	}
+	u.AccessToken, u.RefreshToken = recovered.AccessToken, recovered.RefreshToken
 	u.mustDo(http.StatusOK, http.MethodGet, "/api/me", nil)
 
 	// Sign out revokes the refresh token.
