@@ -140,6 +140,12 @@ func main() {
 	maintenanceCtx, stopMaintenance := context.WithCancel(context.Background())
 	defer stopMaintenance()
 	go phoneAuth.RunPhoneCodeRetention(maintenanceCtx, logger)
+	go svc.RunRefreshTokenRetention(maintenanceCtx, logger)
+	if reaper, ok := handler.(interface {
+		RunUploadRetention(context.Context, *log.Logger)
+	}); ok {
+		go reaper.RunUploadRetention(maintenanceCtx, logger)
+	}
 
 	go func() {
 		logger.Printf("listening on %s", server.Addr)

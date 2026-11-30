@@ -5,6 +5,14 @@
 
 koom.com.kg {
 	encode zstd gzip
+
+	# Applies to every response from this site, including the static pages
+	# below and anything proxied to the API. `defer` runs it after the
+	# handler, so file_server and reverse_proxy responses carry it too.
+	# Without this the static pages shipped only CSP and nosniff (the two
+	# headers set per handler), while /privacy and /terms carried the full set
+	# because the Go server sets them itself — the site's own front page was
+	# the one page with no HSTS.
 	header {
 		defer
 		Strict-Transport-Security "max-age=31536000"
@@ -34,6 +42,7 @@ koom.com.kg {
 		root * /srv/koom-site/current
 		header Cache-Control "no-cache"
 		header Content-Security-Policy "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src 'none'"
+		header X-Content-Type-Options "nosniff"
 		rewrite * /index.html
 		file_server
 	}
@@ -43,6 +52,7 @@ koom.com.kg {
 		root * /srv/koom-site/current
 		header Cache-Control "no-cache"
 		header Content-Security-Policy "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src 'none'"
+		header X-Content-Type-Options "nosniff"
 		rewrite * /kg/index.html
 		file_server
 	}
@@ -51,6 +61,7 @@ koom.com.kg {
 	handle @koom_assets {
 		root * /srv/koom-site/current
 		header Cache-Control "public, max-age=86400"
+		header X-Content-Type-Options "nosniff"
 		file_server
 	}
 

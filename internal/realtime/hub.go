@@ -16,17 +16,39 @@ import (
 )
 
 const (
-	writeWait               = 10 * time.Second
-	pongWait                = 60 * time.Second
-	pingPeriod              = (pongWait * 9) / 10
-	maxMessageSize          = 4096
-	sendBufferSize          = 256
-	deliveryWait            = 250 * time.Millisecond
-	websocketDrain          = 30 * time.Second
-	maxTotalConnections     = 10000
-	maxConnectionsPerUser   = 20
+	writeWait      = 10 * time.Second
+	pongWait       = 60 * time.Second
+	pingPeriod     = (pongWait * 9) / 10
+	maxMessageSize = 4096
+	sendBufferSize = 256
+	deliveryWait   = 250 * time.Millisecond
+	websocketDrain = 30 * time.Second
+
+	// A client costs about 40 KiB: a send channel of sendBufferSize 80-byte
+	// events (~20 KiB), two goroutine stacks (~16 KiB) and the connection's
+	// read and write buffers (2 KiB). The API container runs with 256 MiB
+	// (API_MEM_LIMIT in production), so the earlier ceiling of 10 000 clients
+	// promised ~385 MiB: it would have been an OOM kill, not a limit. 1500 is
+	// ~59 MiB, about a quarter of the container, leaving the rest for request
+	// handling. Raise it together with API_MEM_LIMIT, not on its own —
+	// TestConnectionCeilingFitsTheMemoryBudget keeps the two in step.
+	maxTotalConnections = 1500
+
+	// maxConnectionsPerUser bounds one account's devices and reconnects.
+	maxConnectionsPerUser = 20
+	// maxConnectionsPerIP is deliberately generous: mobile carriers here put
+	// many subscribers behind one address, so a tight per-IP cap would shut
+	// out real users before it stopped anyone.
 	maxConnectionsPerIP     = 50
 	maxClientMessagesMinute = 120
+)
+
+// apiMemoryBudgetBytes is the API container's memory limit, and
+// websocketMemoryShare how much of it WebSocket clients may claim. Both are
+// here only for the ceiling test above.
+const (
+	apiMemoryBudgetBytes = 256 << 20
+	websocketMemoryShare = 4
 )
 
 type Event struct {
