@@ -393,7 +393,10 @@ func parsePublicRequestBodyPayload(body, groupID string) (publicRequestBodyMeta,
 // after validation, so every id it returns has already been checked. Media
 // sent inline as base64 has no id and contributes nothing.
 func publicRequestPayloadFileIDs(payload publicRequestPayload) []string {
-	ids := make([]string, 0, len(payload.Photos)+len(payload.Videos))
+	// No capacity hint: a body carries at most maxPublicRequestPhotos +
+	// maxPublicRequestVideos ids, and summing two lengths here reads as an
+	// unbounded size computation to anything that cannot see those caps.
+	var ids []string
 	add := func(fileID, rawURL string) {
 		if id := publicRequestFileIDFrom(fileID, rawURL); id != "" {
 			ids = append(ids, id)
