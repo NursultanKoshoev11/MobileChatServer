@@ -44,6 +44,9 @@ type publicRequestBodyMeta struct {
 	ModerationText string
 	PhotoCount     int
 	VideoCount     int
+	// FileIDs are the uploaded group files this body uses, so creating the
+	// post can mark them referenced and the retention job knows to keep them.
+	FileIDs []string
 }
 
 // publicRequestPayload is the structured request body. Older clients also send
@@ -104,6 +107,14 @@ func (s *Service) createPublicRequest(ctx context.Context, authorID, groupID str
 	}
 	bodyMeta, err := validatePublicRequestBody(body, groupID)
 	if err != nil {
+		return domain.PublicRequest{}, err
+	}
+	// Claim the uploaded files this body uses before moderation runs, not when
+	// the post is written: moderation may hold the post for review for a day
+	// or more, and the retention job must not reclaim its media in the
+	// meantime. Marking is scoped to the group and ignores ids already
+	// claimed, so the approval path marking them again is harmless.
+	if err := s.repo.MarkUploadsReferenced(ctx, groupID, bodyMeta.FileIDs); err != nil {
 		return domain.PublicRequest{}, err
 	}
 	var moderationNotice *ContentModerationReviewNotice
@@ -368,7 +379,50 @@ func parsePublicRequestBodyPayload(body, groupID string) (publicRequestBodyMeta,
 		}
 	}
 	moderationText := buildPublicRequestMediaModerationText(text, len(payload.Photos), len(payload.Videos))
-	return publicRequestBodyMeta{Text: text, ModerationText: moderationText, PhotoCount: len(payload.Photos), VideoCount: len(payload.Videos)}, true, nil
+	return publicRequestBodyMeta{
+		Text:           text,
+		ModerationText: moderationText,
+		PhotoCount:     len(payload.Photos),
+		VideoCount:     len(payload.Videos),
+		FileIDs:        publicRequestPayloadFileIDs(payload),
+	}, true, nil
+}
+
+// publicRequestPayloadFileIDs collects the uploaded-file ids a body refers to,
+// from file_id or from the tail of the url, whichever the client sent. It runs
+// after validation, so every id it returns has already been checked. Media
+// sent inline as base64 has no id and contributes nothing.
+func publicRequestPayloadFileIDs(payload publicRequestPayload) []string {
+	ids := make([]string, 0, len(payload.Photos)+len(payload.Videos))
+	add := func(fileID, rawURL string) {
+		if id := publicRequestFileIDFrom(fileID, rawURL); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	for _, photo := range payload.Photos {
+		add(photo.FileID, photo.URL)
+	}
+	for _, video := range payload.Videos {
+		add(video.FileID, video.URL)
+	}
+	return ids
+}
+
+// publicRequestFileIDFrom returns the file id named by fileID, or the last
+// segment of rawURL when only the url was sent.
+func publicRequestFileIDFrom(fileID, rawURL string) string {
+	if id := strings.TrimSpace(fileID); id != "" {
+		return id
+	}
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	id := trimmed[strings.LastIndex(trimmed, "/")+1:]
+	if !validPublicRequestFileID(id) {
+		return ""
+	}
+	return id
 }
 
 func validatePublicRequestPhotoPayload(photo publicRequestPayloadPhoto, groupID string) error {
