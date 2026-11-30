@@ -129,12 +129,14 @@ func (r *Repository) ListUserGroups(ctx context.Context, userID string) ([]domai
 	defer rows.Close()
 
 	groups := make([]domain.Group, 0)
+	avatars := newAvatarBudget()
 	for rows.Next() {
 		var group domain.Group
 		var role domain.GroupRole
 		if err := rows.Scan(&group.ID, &group.Title, &group.Description, &group.Visibility, &group.OwnerID, &group.AvatarData, &group.InviteCode, &group.CreatedAt, &group.MemberCount, &role, &group.UnreadPublicRequestCount); err != nil {
 			return nil, fmt.Errorf("scan user group: %w", err)
 		}
+		group.AvatarData = avatars.take(group.ID, group.AvatarData)
 		if !CanSeeInviteCode(group.Visibility, role) {
 			group.InviteCode = ""
 		}
@@ -163,11 +165,13 @@ func (r *Repository) SearchPublicGroups(ctx context.Context, queryText string) (
 	defer rows.Close()
 
 	groups := make([]domain.Group, 0)
+	avatars := newAvatarBudget()
 	for rows.Next() {
 		var group domain.Group
 		if err := rows.Scan(&group.ID, &group.Title, &group.Description, &group.Visibility, &group.OwnerID, &group.AvatarData, &group.InviteCode, &group.CreatedAt, &group.MemberCount); err != nil {
 			return nil, fmt.Errorf("scan public group: %w", err)
 		}
+		group.AvatarData = avatars.take(group.ID, group.AvatarData)
 		groups = append(groups, group)
 	}
 	return groups, rows.Err()
