@@ -140,6 +140,7 @@ func main() {
 	maintenanceCtx, stopMaintenance := context.WithCancel(context.Background())
 	defer stopMaintenance()
 	go phoneAuth.RunPhoneCodeRetention(maintenanceCtx, logger)
+	go svc.RunRefreshTokenRetention(maintenanceCtx, logger)
 
 	go func() {
 		logger.Printf("listening on %s", server.Addr)
