@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -133,7 +134,7 @@ func (RuleChecker) Check(input Input) Decision {
 	if hardAdHits > 0 || (adHits > 0 && (linkCount > 0 || hasPhone)) {
 		return NewDecision(ActionBlock, "rules", uniqueReasons(reasons)...)
 	}
-	if hasRepeatedRune(text, 7) {
+	if looksLikeRepeatPadding(text) {
 		reasons = append(reasons, "repeated_characters")
 	}
 	if excessiveCaps(input.Title + " " + input.Body) {
@@ -186,6 +187,55 @@ func normalizeText(value string) string {
 	value = strings.ReplaceAll(value, "\u04e9", "\u043e")
 	value = whitespaceRegexp.ReplaceAllString(value, " ")
 	return value
+}
+
+// A run of identical characters means spam padding or filter evasion when it
+// pads text that says something else. On its own it is emphasis: in Russian
+// and Kyrgyz "ооооооо", "))))))))" and "Дааааааа" are ordinary replies, and
+// holding them for review strands them. It did — two comments of 7 and 8
+// characters sat in the production queue for 144 days, flagged
+// repeated_characters, never published, their authors never told.
+//
+// The signal is therefore not the run's length alone but whether the message
+// is more than the run. A long run with nothing around it is emphasis; the
+// same run with a sentence attached is padding.
+const (
+	// repeatedRuneLimit is how long a run has to be to count at all. It stays
+	// at 7, which is what caught "OOOOOOOOO check this please".
+	repeatedRuneLimit = 7
+	// repeatedRuneMinContext is how much of the message has to lie outside the
+	// longest run before that run looks like padding rather than emphasis.
+	repeatedRuneMinContext = 8
+)
+
+func looksLikeRepeatPadding(value string) bool {
+	longest := longestRepeatedRun(value)
+	if longest < repeatedRuneLimit {
+		return false
+	}
+	return utf8.RuneCountInString(value)-longest >= repeatedRuneMinContext
+}
+
+// longestRepeatedRun returns the length of the longest run of one non-space
+// character.
+func longestRepeatedRun(value string) int {
+	var previous rune
+	count, longest := 0, 0
+	for _, current := range value {
+		if current == previous {
+			count++
+		} else {
+			previous = current
+			count = 1
+		}
+		if unicode.IsSpace(current) {
+			continue
+		}
+		if count > longest {
+			longest = count
+		}
+	}
+	return longest
 }
 
 func hasRepeatedRune(value string, limit int) bool {

@@ -13,6 +13,11 @@ type AuditEvent struct {
 	ResourceType string
 	ResourceID   string
 	MetadataJSON string
+	// SystemActor marks an event the server itself caused, with no person
+	// behind it, and is the only way to record one without an actor. An empty
+	// ActorUserID is otherwise refused: a mutation whose actor was simply
+	// forgotten must not pass as an act of the system.
+	SystemActor bool
 }
 
 // WithAuditEvent commits the database mutation and its audit event together.
@@ -25,7 +30,10 @@ func (r *Repository) WithAuditEvent(ctx context.Context, event AuditEvent, mutat
 	if strings.TrimSpace(event.ID) == "" || strings.TrimSpace(event.EventType) == "" || strings.TrimSpace(event.ResourceType) == "" {
 		return fmt.Errorf("audit event id, event type, and resource type are required")
 	}
-	if strings.TrimSpace(event.ActorUserID) == "" {
+	if event.SystemActor && strings.TrimSpace(event.ActorUserID) != "" {
+		return fmt.Errorf("audit event cannot be both a system event and an act of %q", event.ActorUserID)
+	}
+	if !event.SystemActor && strings.TrimSpace(event.ActorUserID) == "" {
 		return fmt.Errorf("audit event actor is required")
 	}
 	if event.MetadataJSON == "" {

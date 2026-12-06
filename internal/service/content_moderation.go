@@ -221,7 +221,17 @@ func (s *Service) CountContentModerationItems(ctx context.Context, reviewerID, g
 	return s.repo.CountContentModerationItems(ctx, groupID, moderationStatus)
 }
 
+// ApproveContentModerationItem publishes held content on a moderator's say-so.
 func (s *Service) ApproveContentModerationItem(ctx context.Context, reviewerID, itemID string) (domain.ContentModerationReviewResult, error) {
+	return s.approveContentModerationItem(ctx, reviewerID, itemID, "content_moderation_approved", true)
+}
+
+// approveContentModerationItem does the work for both the moderator's approval
+// and the automatic one. requireModerator is what separates them: the
+// automatic path has no actor, so it cannot hold a moderator lock and records
+// the audit event with no actor at all (reviewed_by and actor_user_id are both
+// nullable for exactly this).
+func (s *Service) approveContentModerationItem(ctx context.Context, reviewerID, itemID, auditEventType string, requireModerator bool) (domain.ContentModerationReviewResult, error) {
 	itemID = strings.TrimSpace(itemID)
 	if itemID == "" {
 		return domain.ContentModerationReviewResult{}, NewValidationError("item_id is required")
@@ -233,7 +243,14 @@ func (s *Service) ApproveContentModerationItem(ctx context.Context, reviewerID, 
 	result := domain.ContentModerationReviewResult{}
 	var reviewedSource domain.ContentModerationItem
 	requestNotificationBody := ""
-	if err := s.recordAuditedMutation(ctx, reviewerID, "content_moderation_approved", string(item.ContentType), itemID, func(repo *storage.Repository) error {
+	audited := s.recordAuditedMutation
+	if !requireModerator {
+		// No moderator, so no actor: the audit row must not name one.
+		audited = func(ctx context.Context, _ string, eventType, resourceType, resourceID string, mutate func(*storage.Repository) error) error {
+			return s.recordSystemAuditedMutation(ctx, eventType, resourceType, resourceID, mutate)
+		}
+	}
+	if err := audited(ctx, reviewerID, auditEventType, string(item.ContentType), itemID, func(repo *storage.Repository) error {
 		current, err := repo.LockContentModerationItem(ctx, itemID)
 		if err != nil {
 			return err
@@ -241,8 +258,10 @@ func (s *Service) ApproveContentModerationItem(ctx context.Context, reviewerID, 
 		if current.Status != domain.ContentModerationStatusPending {
 			return NewValidationError("moderation item is already reviewed")
 		}
-		if err := repo.LockGroupModerator(ctx, reviewerID, current.GroupID); err != nil {
-			return err
+		if requireModerator {
+			if err := repo.LockGroupModerator(ctx, reviewerID, current.GroupID); err != nil {
+				return err
+			}
 		}
 		reviewedSource = current
 
@@ -333,6 +352,10 @@ func (s *Service) ApproveContentModerationItem(ctx context.Context, reviewerID, 
 		return domain.ContentModerationReviewResult{}, err
 	}
 	_ = s.storeAdaptiveModerationFeedback(ctx, reviewedSource, "allow", itemID)
+	approved := result.Item
+	s.Go("push.content_moderation_reviewed", func(ctx context.Context) {
+		s.NotifyAuthorAboutContentModerationReview(ctx, approved)
+	})
 	if result.PublicRequest != nil {
 		request := result.PublicRequest
 		s.Go("push.public_request_created", func(ctx context.Context) {
@@ -377,6 +400,10 @@ func (s *Service) RejectContentModerationItem(ctx context.Context, reviewerID, i
 		return domain.ContentModerationItem{}, err
 	}
 	_ = s.storeAdaptiveModerationFeedback(ctx, item, "deny", itemID)
+	rejected := reviewed
+	s.Go("push.content_moderation_reviewed", func(ctx context.Context) {
+		s.NotifyAuthorAboutContentModerationReview(ctx, rejected)
+	})
 	if deletedMessage != nil {
 		message := *deletedMessage
 		s.Go("push.message_deleted", func(ctx context.Context) { s.NotifyGroupAboutMessageDeleted(ctx, reviewerID, message) })
