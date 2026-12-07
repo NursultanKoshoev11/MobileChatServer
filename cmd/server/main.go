@@ -141,6 +141,7 @@ func main() {
 	defer stopMaintenance()
 	go phoneAuth.RunPhoneCodeRetention(maintenanceCtx, logger)
 	go svc.RunRefreshTokenRetention(maintenanceCtx, logger)
+	go svc.RunModerationReviewDeadline(maintenanceCtx, logger)
 	if reaper, ok := handler.(interface {
 		RunUploadRetention(context.Context, *log.Logger)
 	}); ok {

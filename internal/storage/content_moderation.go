@@ -228,7 +228,7 @@ func (r *Repository) ReviewContentModerationItem(ctx context.Context, itemID str
 	query := `
 		UPDATE content_moderation_items
 		SET status = $1,
-		    reviewed_by = $2,
+		    reviewed_by = NULLIF($2, ''),
 		    reviewed_at = now(),
 		    published_resource_id = NULLIF($3, '')
 		WHERE id = $4 AND status = 'pending'
