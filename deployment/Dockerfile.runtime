@@ -3,7 +3,18 @@ FROM alpine:3.24
 ARG BUILD_SHA
 LABEL org.opencontainers.image.revision="${BUILD_SHA}"
 
-RUN adduser -D -H -u 10001 appuser \
+# Apply the branch's security patches at build time. This is the image the
+# pipeline scans, saves and ships to the server, so it is the one that has
+# to be patched. The base image's packages are only as new as its last
+# rebuild, and its tags do not move when patches land: alpine:3.24 and
+# alpine:3.24.4 share one digest and both still carry busybox 1.37.0-r31
+# and openssl 3.5.9-r0, while the fixes for CVE-2026-140044,
+# CVE-2026-107494 and CVE-2026-124709 have been in the 3.24 branch for days.
+#
+# Upgrading here picks up those three and the ones published after them, so
+# a newly disclosed base vulnerability stops blocking every pull request.
+RUN apk --no-cache upgrade \
+    && adduser -D -H -u 10001 appuser \
     && mkdir -p /app/data \
     && chown -R appuser:appuser /app/data
 WORKDIR /app
