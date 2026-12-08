@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/NursultanKoshoev11/MobileChatServer/internal/domain"
 )
@@ -13,6 +15,19 @@ import (
 // the owner appears in. The app compresses to 180 KB before uploading, so this
 // only rejects uploads that never came from it.
 const maxAvatarBytes = 192 * 1024
+
+func (s *Service) UpdateUserDisplayName(ctx context.Context, userID, displayName string) (domain.User, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return domain.User{}, ErrUnauthorized
+	}
+	displayName = strings.TrimSpace(displayName)
+	nameLength := utf8.RuneCountInString(displayName)
+	if nameLength < 2 || nameLength > maxDisplayNameLen {
+		return domain.User{}, NewValidationError(fmt.Sprintf("display_name must be between 2 and %d characters", maxDisplayNameLen))
+	}
+	return s.repo.UpdateUserDisplayName(ctx, userID, displayName)
+}
 
 func (s *Service) GetUserProfile(ctx context.Context, userID string) (domain.User, error) {
 	userID = strings.TrimSpace(userID)
