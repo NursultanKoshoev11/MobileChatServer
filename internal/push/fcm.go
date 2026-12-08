@@ -161,6 +161,21 @@ func (n *FCMNotifier) sendOne(ctx context.Context, client *http.Client, accessTo
 					"sound":      "default",
 				},
 			},
+			// Without an apns block FCM builds the iOS alert from
+			// "notification" above but leaves the aps dictionary without a
+			// sound, so the same event that rings on Android arrives silently
+			// on an iPhone. Priority 10 is what an alert notification needs to
+			// be delivered immediately rather than at the system's discretion.
+			"apns": map[string]any{
+				"headers": map[string]string{
+					"apns-priority": "10",
+				},
+				"payload": map[string]any{
+					"aps": map[string]any{
+						"sound": "default",
+					},
+				},
+			},
 		},
 	}
 	body, err := json.Marshal(payload)
