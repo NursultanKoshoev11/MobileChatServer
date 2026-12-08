@@ -213,7 +213,18 @@ func notifNewEnv(t *testing.T) *notifEnv {
 		t.Fatalf("migrate test database: %v", notifMigrateErr)
 	}
 
-	pool, err := pgxpool.New(ctx, databaseURL)
+	// Each test in this file builds its own environment, and pgxpool's default
+	// MaxConns follows the core count (12 here). Closing a pool waits for the
+	// background push goroutines still holding connections, so several
+	// environments' worth of pools can overlap and exhaust the server's
+	// max_connections -- which shows up as an unrelated test failing instantly
+	// at setup. A test environment needs a handful of connections, not a dozen.
+	poolConfig, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		t.Fatalf("parse test database url: %v", err)
+	}
+	poolConfig.MaxConns = 4
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		t.Fatalf("connect to test database: %v", err)
 	}
@@ -1008,5 +1019,192 @@ func TestNotifDuplicateTokenGoesToCurrentOwner(t *testing.T) {
 	}
 	if owners != 1 {
 		t.Errorf("shared token has %d owner rows, want 1", owners)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Contract: what the app needs in a push to route a tap
+//
+// The app opens a target from the push payload: an invitation goes to the
+// notifications tab, anything carrying group_id opens that group, and only
+// public_request.created also opens the publication. A payload that carries
+// neither opens nothing at all, so the contract per type is worth pinning
+// here, where a payload change fails a test instead of a tap.
+// ---------------------------------------------------------------------------
+
+// notifRoutableKeys lists, per push type, the data keys the app relies on.
+// "" means the type needs nothing beyond its own name.
+var notifRoutableKeys = map[string][]string{
+	"public_request.created":            {"group_id", "request_id"},
+	"invite.created":                    {"group_id", "invite_id"},
+	"content_moderation.pending_review": {"group_id", "item_id"},
+	"content_moderation.reviewed":       {"group_id", "item_id"},
+	"message.updated":                   {"group_id"},
+	"message.deleted":                   {"group_id"},
+	"group_creation_request.created":    {"request_id"},
+	"group_creation_request.reviewed":   {"request_id"},
+}
+
+func notifAssertRoutable(t *testing.T, p notifPush) {
+	t.Helper()
+	typ := p.Data["type"]
+	if typ == "" {
+		t.Errorf("push without a type cannot be routed: %+v", p)
+		return
+	}
+	want, known := notifRoutableKeys[typ]
+	if !known {
+		t.Errorf("push type %q is not in notifRoutableKeys; add it there and teach the app to route it", typ)
+		return
+	}
+	for _, key := range want {
+		if p.Data[key] == "" {
+			t.Errorf("push %q is missing %q, which the app needs: %+v", typ, key, p.Data)
+		}
+	}
+	if p.Title == "" {
+		t.Errorf("push %q has no title: %+v", typ, p)
+	}
+}
+
+// The author used to learn nothing about content held for review: they saw
+// "sent for review" at submission and never heard the outcome either way.
+func TestNotifAuthorLearnsTheModerationOutcome(t *testing.T) {
+	env := notifNewEnv(t)
+	owner := env.signIn("Olga Owner")
+	author := env.signIn("Pavel Author")
+	groupID := env.createGroup(owner, "Notif Outcome "+notifRandHex(t, 3))
+	env.join(groupID, owner, author)
+
+	submit := func(title string) string {
+		t.Helper()
+		var pending struct {
+			Item struct {
+				ID string `json:"id"`
+			} `json:"moderation_item"`
+		}
+		env.mustDo(http.MethodPost, "/api/groups/"+groupID+"/requests", author.Access, map[string]string{
+			"request_type": "announcement", "title": title, "body": "Please review " + notifHoldMarker,
+		}, http.StatusAccepted, &pending)
+		if pending.Item.ID == "" {
+			t.Fatal("content was not held for review")
+		}
+		return pending.Item.ID
+	}
+
+	// Approved: the author is told, and the push can be routed.
+	itemID := submit("Outcome approved " + notifRandHex(t, 3))
+	env.mustDo(http.MethodPost, "/api/moderation/items/"+itemID+"/approve", owner.Access, nil, http.StatusOK, nil)
+	p := env.push.waitFor(t, author.Name, author.PushToken,
+		notifPushOfType("content_moderation.reviewed", "item_id", itemID))
+	notifAssertRoutable(t, p)
+	if p.Title != "Публикация одобрена" {
+		t.Errorf("approved outcome title = %q", p.Title)
+	}
+
+	// Rejected: the author is told that too, rather than left guessing.
+	rejectedID := submit("Outcome rejected " + notifRandHex(t, 3))
+	env.mustDo(http.MethodPost, "/api/moderation/items/"+rejectedID+"/reject", owner.Access, nil, http.StatusOK, nil)
+	p = env.push.waitFor(t, author.Name, author.PushToken,
+		notifPushOfType("content_moderation.reviewed", "item_id", rejectedID))
+	notifAssertRoutable(t, p)
+	if p.Title != "Публикация отклонена" {
+		t.Errorf("rejected outcome title = %q", p.Title)
+	}
+}
+
+// An invitation is the one push that opens no group: the invited user is not a
+// member yet, so it has to carry enough for the notifications tab instead.
+func TestNotifInviteReachesTheInvitedUser(t *testing.T) {
+	env := notifNewEnv(t)
+	owner := env.signIn("Rita Owner")
+	guest := env.signIn("Semyon Guest")
+	groupID := env.createGroup(owner, "Notif Invite "+notifRandHex(t, 3))
+
+	env.mustDo(http.MethodPost, "/api/groups/"+groupID+"/invite-user", owner.Access,
+		map[string]string{"mobile": guest.Phone}, http.StatusCreated, nil)
+
+	p := env.push.waitFor(t, guest.Name, guest.PushToken, notifPushOfType("invite.created", "group_id", groupID))
+	notifAssertRoutable(t, p)
+	if p.Data["invite_id"] == "" {
+		t.Errorf("invite push carries no invite_id: %+v", p.Data)
+	}
+
+	time.Sleep(notifSettle)
+	for _, other := range env.push.to(owner.PushToken, notifPushOfType("invite.created", "", "")) {
+		t.Errorf("the inviter was notified of their own invitation: %+v", other)
+	}
+}
+
+// Editing and deleting a group message both notify the group, and both need
+// group_id or the tap goes nowhere.
+func TestNotifMessageDeletedIsRoutable(t *testing.T) {
+	env := notifNewEnv(t)
+	owner := env.signIn("Timur Owner")
+	member := env.signIn("Ulan Member")
+	groupID := env.createGroup(owner, "Notif Message "+notifRandHex(t, 3))
+	env.join(groupID, owner, member)
+
+	messageID := env.sendMessage(owner, groupID, "Announcement to delete "+notifRandHex(t, 3))
+	env.mustDo(http.MethodDelete, "/api/groups/"+groupID+"/messages/"+messageID, owner.Access, nil, http.StatusOK, nil)
+
+	p := env.push.waitFor(t, member.Name, member.PushToken, notifPushOfType("message.deleted", "group_id", groupID))
+	notifAssertRoutable(t, p)
+	if p.Title != "Сообщение удалено" {
+		t.Errorf("deleted message push title = %q", p.Title)
+	}
+}
+
+// A group creation request is the one thing a push cannot point a group at:
+// the group does not exist yet. Both of its pushes therefore carry only
+// request_id, and the app has to route them by type alone — which it does not
+// do today, so a tap on either opens nothing. The payload is pinned here so
+// that whichever side changes, the other is forced to notice.
+func TestNotifGroupCreationRequestPushesCarryOnlyTheRequest(t *testing.T) {
+	env := notifNewEnv(t)
+	admin := env.signIn("Ulugbek Admin")
+	applicant := env.signIn("Vera Applicant")
+	// Reviewing group creation requests is a platform-admin capability; this
+	// file promotes through the database, as createGroup does.
+	if _, err := env.pool.Exec(context.Background(),
+		`UPDATE users SET role = 'platform_admin' WHERE id = $1`, admin.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	var created struct {
+		ID string `json:"id"`
+	}
+	env.mustDo(http.MethodPost, "/api/group-creation-requests", applicant.Access, map[string]string{
+		"applicant_name":    "Vera Applicant",
+		"position":          "Secretary",
+		"organization_name": "Aiyl Okmotu Notif " + notifRandHex(t, 3),
+		"organization_type": "government",
+		"region":            "Chui",
+		"official_phone":    applicant.Phone,
+		"official_email":    "notif" + notifRandHex(t, 3) + "@example.invalid",
+		"group_title":       "Notif creation " + notifRandHex(t, 3),
+		"group_description": "A group for the neighbourhood",
+		"reason":            "To reach residents about local services",
+	}, http.StatusCreated, &created)
+	if created.ID == "" {
+		t.Fatal("group creation request was not created")
+	}
+
+	// Platform admins are told a request is waiting.
+	p := env.push.waitFor(t, admin.Name, admin.PushToken,
+		notifPushOfType("group_creation_request.created", "request_id", created.ID))
+	notifAssertRoutable(t, p)
+	if p.Data["group_id"] != "" {
+		t.Errorf("a request has no group yet, so group_id should be absent: %+v", p.Data)
+	}
+
+	// And the applicant is told the outcome.
+	env.mustDo(http.MethodPost, "/api/admin/group-creation-requests/"+created.ID+"/reject", admin.Access,
+		map[string]string{"admin_comment": "Not this time"}, http.StatusOK, nil)
+	p = env.push.waitFor(t, applicant.Name, applicant.PushToken,
+		notifPushOfType("group_creation_request.reviewed", "request_id", created.ID))
+	notifAssertRoutable(t, p)
+	if p.Data["status"] == "" {
+		t.Errorf("the outcome push should say which way it went: %+v", p.Data)
 	}
 }
