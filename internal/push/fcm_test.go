@@ -125,3 +125,70 @@ func TestSendToTokensKeepsRetryAndInvalidTokenSemantics(t *testing.T) {
 		t.Fatalf("transient token attempts = %d, want 3", got)
 	}
 }
+
+// An alert push has to behave the same on both phones: Android reads the
+// channel and sound from the android block, and iOS reads the sound from the
+// apns block. The android block was there from the start; the apns one was not,
+// so every notification arrived silently on iPhone.
+func TestSendToTokensAsksForSoundOnBothPlatforms(t *testing.T) {
+	var captured []byte
+	n := newTestNotifier(func(r *http.Request) (*http.Response, error) {
+		captured, _ = io.ReadAll(r.Body)
+		return jsonResponse(http.StatusOK, `{}`), nil
+	}, 1)
+
+	_, err := n.SendToTokens(context.Background(), []string{"token-1"}, service.PushMessage{
+		Title: "Новая публикация",
+		Body:  "Двор: уборка в субботу",
+		Data:  map[string]string{"type": "public_request.created", "group_id": "G-1"},
+	})
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+
+	var payload struct {
+		Message struct {
+			Token        string            `json:"token"`
+			Notification map[string]string `json:"notification"`
+			Data         map[string]string `json:"data"`
+			Android      struct {
+				Priority     string         `json:"priority"`
+				Notification map[string]any `json:"notification"`
+			} `json:"android"`
+			APNS struct {
+				Headers map[string]string `json:"headers"`
+				Payload struct {
+					APS map[string]any `json:"aps"`
+				} `json:"payload"`
+			} `json:"apns"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(captured, &payload); err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+
+	message := payload.Message
+	if message.Notification["title"] != "Новая публикация" {
+		t.Errorf("notification title = %q", message.Notification["title"])
+	}
+	// The app routes a tapped notification by these keys, so they travel in
+	// data, not only in the visible text.
+	if message.Data["type"] != "public_request.created" || message.Data["group_id"] != "G-1" {
+		t.Errorf("data lost the routing keys: %v", message.Data)
+	}
+	if message.Android.Priority != "HIGH" {
+		t.Errorf("android priority = %q, want HIGH", message.Android.Priority)
+	}
+	if message.Android.Notification["channel_id"] != "koom_default" {
+		t.Errorf("android channel = %v, want koom_default", message.Android.Notification["channel_id"])
+	}
+	if message.Android.Notification["sound"] != "default" {
+		t.Errorf("android sound = %v, want default", message.Android.Notification["sound"])
+	}
+	if message.APNS.Headers["apns-priority"] != "10" {
+		t.Errorf("apns-priority = %q, want 10", message.APNS.Headers["apns-priority"])
+	}
+	if message.APNS.Payload.APS["sound"] != "default" {
+		t.Errorf("aps sound = %v, want default; an iPhone shows the notification without a sound otherwise", message.APNS.Payload.APS["sound"])
+	}
+}
